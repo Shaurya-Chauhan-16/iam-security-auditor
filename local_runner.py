@@ -2,20 +2,39 @@
 local_runner.py
 ---------------
 Run the full IAM audit locally from your terminal.
-Uses your local AWS credentials (~/.aws/credentials or env vars).
+Uses your local AWS credentials (~/.aws/credentials or env vars) by default,
+or a multi-account config file for scanning across accounts via assume-role.
 
 Usage:
     python local_runner.py                        # run all checks, print to terminal
-    python local_runner.py --output report.json  # also save JSON to disk
-    python local_runner.py --severity CRITICAL    # show only critical findings
-    python local_runner.py --cis                  # show CIS benchmark summary
+    python local_runner.py --output report.json   # also save JSON to disk
+    python local_runner.py --html report.html      # also save HTML report to disk
+    python local_runner.py --severity CRITICAL     # show only critical findings
+    python local_runner.py --cis                   # show CIS benchmark summary
+    python local_runner.py --s3                    # upload JSON report to S3
+    python local_runner.py --s3-html                # upload HTML report to S3
+
+Multi-account:
+    python local_runner.py --accounts accounts.json --output report.json --html report.html
+
+    accounts.json format:
+    [
+      {"account_id": "111122223333", "role_arn": "arn:aws:iam::111122223333:role/IAMAuditorCrossAccountRole", "alias": "prod"},
+      {"account_id": "444455556666", "role_arn": "arn:aws:iam::444455556666:role/IAMAuditorCrossAccountRole", "alias": "staging"},
+      {"account_id": "999900001111", "role_arn": null, "alias": "management"}
+    ]
+    (role_arn: null means run against the account you're already authenticated into —
+     no assume-role call is made for that entry.)
 """
 
 import argparse
 import json
 import os
 import sys
-from lambda_function import IAMAuditor, save_report_to_s3, save_to_dynamodb, send_sns_alert
+from lambda_function import (
+    IAMAuditor, save_report_to_s3, save_to_dynamodb, send_sns_alert,
+    build_html_report, save_html_report_to_s3, run_multi_account_audit,
+)
 
 # Severity sort order for display
 SEVERITY_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
@@ -51,7 +70,8 @@ def print_findings(findings, severity_filter=None):
         color = SEVERITY_COLORS.get(f["severity"], "")
         cis   = f.get("cis_benchmark", {})
         cis_str = f"  [CIS {cis['control']} L{cis['level']}]" if cis else ""
-        print(f"{color}[{f['severity']}]{RESET}{cis_str}  {f['resource']}")
+        acct_str = f"  [{f['account_id']}]" if "account_id" in f else ""
+        print(f"{color}[{f['severity']}]{RESET}{cis_str}{acct_str}  {f['resource']}")
         print(f"  Issue : {f['issue']}")
         print(f"  Fix   : {f['recommendation']}")
         if "details" in f:
@@ -77,22 +97,45 @@ def print_cis_summary(cis_summary):
     print(f"\n  Controls: {passes} PASS  /  {fails} FAIL\n")
 
 
+def print_accounts_summary(accounts):
+    print(f"\n{BOLD}Accounts Scanned{RESET}")
+    print(f"{'─' * 60}")
+    for a in accounts:
+        if a.get("error"):
+            print(f"  ❌  {a['account_id']} ({a['account_alias']})  —  FAILED: {a['error']}")
+        else:
+            print(
+                f"  ✅  {a['account_id']} ({a['account_alias']})  —  "
+                f"C:{a['critical']} H:{a['high']} M:{a['medium']} L:{a['low']}"
+            )
+    print()
+
+
 def main():
     parser = argparse.ArgumentParser(description="IAM Security Auditor — local runner")
     parser.add_argument("--output",   help="Save full report JSON to this file path")
+    parser.add_argument("--html",     help="Save HTML report to this file path")
     parser.add_argument("--severity", help="Filter displayed findings by severity (CRITICAL|HIGH|MEDIUM|LOW)")
     parser.add_argument("--cis",      action="store_true", help="Print CIS benchmark summary")
-    parser.add_argument("--s3",       action="store_true", help="Upload report to S3 (needs S3_BUCKET env var)")
+    parser.add_argument("--s3",       action="store_true", help="Upload JSON report to S3 (needs S3_BUCKET env var)")
+    parser.add_argument("--s3-html",  action="store_true", help="Upload HTML report to S3 (needs S3_BUCKET env var)")
     parser.add_argument("--dynamo",   action="store_true", help="Save audit record to DynamoDB")
     parser.add_argument("--sns",      action="store_true", help="Send SNS alert for critical findings")
+    parser.add_argument("--accounts", help="Path to a JSON file listing accounts for a multi-account audit")
     args = parser.parse_args()
 
     print_banner()
 
     try:
-        auditor  = IAMAuditor()
-        findings = auditor.run_all_checks()
-        report   = auditor.build_report(findings)
+        if args.accounts:
+            with open(args.accounts) as fh:
+                accounts = json.load(fh)
+            print(f"Running multi-account audit across {len(accounts)} account(s)...\n")
+            report = run_multi_account_audit(accounts)
+        else:
+            auditor  = IAMAuditor()
+            findings = auditor.run_all_checks()
+            report   = auditor.build_report(findings)
     except Exception as e:
         print(f"\n❌  Audit failed: {e}")
         print("    Check that your AWS credentials are configured and have IAM read access.")
@@ -107,6 +150,10 @@ def main():
     print(f"  Low            : {report['low']}\n")
     print("─" * 60)
 
+    # ── Multi-account summary ─────────────────────────────────────────────────
+    if "accounts" in report:
+        print_accounts_summary(report["accounts"])
+
     # ── Findings ───────────────────────────────────────────────────────────────
     print_findings(report["findings"], severity_filter=args.severity)
 
@@ -118,10 +165,18 @@ def main():
     if args.output:
         with open(args.output, "w") as fh:
             json.dump(report, fh, indent=2, default=str)
-        print(f"📄  Report saved to {args.output}")
+        print(f"📄  JSON report saved to {args.output}")
+
+    if args.html:
+        with open(args.html, "w") as fh:
+            fh.write(build_html_report(report))
+        print(f"🌐  HTML report saved to {args.html}")
 
     if args.s3:
         save_report_to_s3(report)
+
+    if args.s3_html:
+        save_html_report_to_s3(report)
 
     if args.dynamo:
         save_to_dynamodb(report)

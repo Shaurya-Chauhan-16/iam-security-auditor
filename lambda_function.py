@@ -106,9 +106,33 @@ def lambda_handler(event, context):
 
 class IAMAuditor:
 
-    def __init__(self):
-        self.iam         = boto3.client("iam")
-        self.cloudtrail  = boto3.client("cloudtrail")
+    def __init__(self, role_arn=None, account_id=None, session_name="iam-security-auditor"):
+        """
+        role_arn:   optional ARN of a role to assume in a target account, e.g.
+                    'arn:aws:iam::111122223333:role/IAMAuditorCrossAccountRole'.
+                    If omitted, uses default credentials (single-account mode).
+        account_id: the target account ID, used to tag findings. If role_arn is
+                    given but account_id isn't, it's parsed out of the ARN.
+        """
+        if role_arn:
+            sts = boto3.client("sts")
+            creds = sts.assume_role(
+                RoleArn=role_arn,
+                RoleSessionName=session_name,
+            )["Credentials"]
+            session = boto3.Session(
+                aws_access_key_id=creds["AccessKeyId"],
+                aws_secret_access_key=creds["SecretAccessKey"],
+                aws_session_token=creds["SessionToken"],
+            )
+            self.iam        = session.client("iam")
+            self.cloudtrail = session.client("cloudtrail")
+            self.account_id = account_id or role_arn.split(":")[4]
+        else:
+            self.iam         = boto3.client("iam")
+            self.cloudtrail  = boto3.client("cloudtrail")
+            self.account_id  = account_id or boto3.client("sts").get_caller_identity()["Account"]
+
         self.findings    = []
         self._users      = None   # cached once
         self._policies   = None   # cached once
@@ -140,6 +164,7 @@ class IAMAuditor:
 
         finding = {
             "finding_id":      str(uuid.uuid4())[:8],
+            "account_id":      self.account_id,
             "check_id":        check_id,
             "resource":        resource,
             "issue":           issue,
@@ -853,6 +878,7 @@ class IAMAuditor:
     def build_report(self, findings):
         return {
             "audit_id":       str(uuid.uuid4()),
+            "account_id":     self.account_id,
             "timestamp":      self._now_utc().isoformat(),
             "total_findings": len(findings),
             "critical":       sum(1 for f in findings if f["severity"] == "CRITICAL"),
@@ -880,6 +906,107 @@ class IAMAuditor:
         return [value]
 
 
+
+# ─── HTML report builder ───────────────────────────────────────────────────────
+
+_SEVERITY_COLORS_HTML = {"CRITICAL": "#dc2626", "HIGH": "#ea580c", "MEDIUM": "#ca8a04", "LOW": "#6b7280"}
+_SEVERITY_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
+
+
+def build_html_report(report):
+    """
+    Renders a single self-contained HTML file summarising an audit report.
+    Handles both single-account and multi-account reports (multi-account
+    reports carry 'account_id' on each finding and an 'accounts' key at top level).
+    """
+    findings = sorted(report["findings"], key=lambda f: _SEVERITY_ORDER.get(f["severity"], 99))
+    is_multi = "accounts" in report
+
+    def esc(s):
+        return (str(s).replace("&", "&amp;").replace("<", "&lt;")
+                .replace(">", "&gt;").replace('"', "&quot;"))
+
+    rows = []
+    for f in findings:
+        color = _SEVERITY_COLORS_HTML.get(f["severity"], "#333")
+        cis = f.get("cis_benchmark", {})
+        cis_str = f"CIS {esc(cis.get('control',''))} (L{esc(cis.get('level',''))})" if cis else "—"
+        account_cell = f'<td>{esc(f.get("account_id", "—"))}</td>' if is_multi else ""
+        details = esc(json.dumps(f.get("details", {}))) if f.get("details") else "—"
+        rows.append(
+            f'<tr><td><span class="badge" style="background:{color}">{esc(f["severity"])}</span></td>'
+            f'{account_cell}<td>{esc(f["resource"])}</td><td>{esc(f["issue"])}</td>'
+            f'<td>{esc(f["recommendation"])}</td><td>{cis_str}</td>'
+            f'<td class="details">{details}</td></tr>'
+        )
+
+    account_header = "<th>Account</th>" if is_multi else ""
+
+    cis_rows = []
+    for c in report.get("cis_benchmark_summary", []):
+        status_color = "#16a34a" if c["status"] == "PASS" else "#dc2626"
+        cis_rows.append(
+            f'<tr><td><span class="badge" style="background:{status_color}">{esc(c["status"])}</span></td>'
+            f'<td>CIS {esc(c["control"])} (L{esc(c["level"])})</td><td>{esc(c["title"])}</td></tr>'
+        )
+
+    accounts_summary = ""
+    if is_multi:
+        acct_rows = "".join(
+            f'<tr><td>{esc(a["account_id"])}</td><td>{esc(a.get("account_alias","—"))}</td>'
+            f'<td>{a["critical"]}</td><td>{a["high"]}</td><td>{a["medium"]}</td><td>{a["low"]}</td>'
+            f'<td>{"FAILED: " + esc(a["error"]) if a.get("error") else "OK"}</td></tr>'
+            for a in report["accounts"]
+        )
+        accounts_summary = (
+            '<h2>Accounts Scanned</h2><table><thead><tr><th>Account ID</th><th>Alias</th>'
+            '<th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>Status</th></tr></thead>'
+            f'<tbody>{acct_rows}</tbody></table>'
+        )
+
+    style = (
+        "body{font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:#f8fafc;"
+        "color:#1e293b;margin:0;padding:32px}.container{max-width:1200px;margin:0 auto}"
+        "h1{font-size:22px;margin-bottom:4px}.meta{color:#64748b;font-size:13px;margin-bottom:24px}"
+        ".summary{display:flex;gap:16px;margin-bottom:32px}"
+        ".card{background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:16px 20px;flex:1;text-align:center}"
+        ".card .num{font-size:28px;font-weight:700}.card .label{font-size:12px;color:#64748b;"
+        "text-transform:uppercase;letter-spacing:.05em}"
+        "table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e2e8f0;"
+        "border-radius:8px;overflow:hidden;margin-bottom:32px;font-size:13px}"
+        "th{background:#f1f5f9;text-align:left;padding:10px 12px;font-size:11px;text-transform:uppercase;"
+        "letter-spacing:.04em;color:#475569}td{padding:10px 12px;border-top:1px solid #f1f5f9;vertical-align:top}"
+        "td.details{font-family:monospace;font-size:11px;color:#64748b;max-width:220px;word-break:break-all}"
+        ".badge{color:#fff;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;white-space:nowrap}"
+        "h2{font-size:16px;margin:24px 0 12px}"
+    )
+
+    html = (
+        '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">'
+        f'<title>IAM Security Audit Report — {esc(report["audit_id"][:8])}</title>'
+        f'<style>{style}</style></head><body><div class="container">'
+        '<h1>IAM Security Audit Report</h1>'
+        f'<div class="meta">Audit ID: {esc(report["audit_id"])} &nbsp;|&nbsp; Generated: {esc(report["timestamp"])}</div>'
+        '<div class="summary">'
+        f'<div class="card"><div class="num" style="color:#dc2626">{report["critical"]}</div><div class="label">Critical</div></div>'
+        f'<div class="card"><div class="num" style="color:#ea580c">{report["high"]}</div><div class="label">High</div></div>'
+        f'<div class="card"><div class="num" style="color:#ca8a04">{report["medium"]}</div><div class="label">Medium</div></div>'
+        f'<div class="card"><div class="num" style="color:#6b7280">{report["low"]}</div><div class="label">Low</div></div>'
+        f'<div class="card"><div class="num">{report["total_findings"]}</div><div class="label">Total</div></div>'
+        '</div>'
+        f'{accounts_summary}'
+        '<h2>CIS AWS Foundations Benchmark</h2>'
+        '<table><thead><tr><th>Status</th><th>Control</th><th>Title</th></tr></thead>'
+        f'<tbody>{"".join(cis_rows)}</tbody></table>'
+        f'<h2>Findings ({len(findings)})</h2>'
+        f'<table><thead><tr><th>Severity</th>{account_header}<th>Resource</th><th>Issue</th>'
+        '<th>Recommendation</th><th>CIS</th><th>Details</th></tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table>'
+        '</div></body></html>'
+    )
+    return html
+
+
 # ─── Persistence helpers ───────────────────────────────────────────────────────
 
 def save_report_to_s3(report):
@@ -893,6 +1020,19 @@ def save_report_to_s3(report):
         ContentType="application/json",
     )
     print(f"Report saved → s3://{S3_BUCKET}/{key}")
+
+
+def save_html_report_to_s3(report):
+    s3       = boto3.client("s3")
+    date_str = report["timestamp"][:10]
+    key      = f"reports/{date_str}/audit-{report['audit_id'][:8]}.html"
+    s3.put_object(
+        Bucket=S3_BUCKET,
+        Key=key,
+        Body=build_html_report(report),
+        ContentType="text/html",
+    )
+    print(f"HTML report saved → s3://{S3_BUCKET}/{key}")
 
 
 def save_to_dynamodb(report):
@@ -921,3 +1061,85 @@ def send_sns_alert(critical_findings, audit_id):
         Subject=f"IAM Audit Alert: {len(critical_findings)} Critical Findings",
         Message="\n".join(lines),
     )
+
+# ─── Multi-account orchestrator ────────────────────────────────────────────────
+
+def run_multi_account_audit(accounts, base_session_name="iam-security-auditor"):
+    """
+    accounts: list of dicts, each either:
+        {"account_id": "111122223333", "role_arn": "arn:aws:iam::111122223333:role/IAMAuditorCrossAccountRole", "alias": "prod"}
+      or, for the account you're already running in (no assume-role needed):
+        {"account_id": "999900001111", "role_arn": None, "alias": "management"}
+
+    Returns a single aggregated report:
+      {
+        "audit_id": ...,
+        "timestamp": ...,
+        "total_findings": <sum across all accounts>,
+        "critical"/"high"/"medium"/"low": <sums>,
+        "findings": [ ... every finding from every account, each tagged account_id ... ],
+        "cis_benchmark_summary": <merged CIS pass/fail — FAILs if ANY account fails that control>,
+        "accounts": [ {"account_id", "account_alias", "critical", "high", "medium", "low", "error"} , ... ]
+      }
+    One account failing (bad role, no permissions, etc.) does not abort the others —
+    it's recorded with an 'error' field and skipped.
+    """
+    all_findings   = []
+    account_summaries = []
+
+    for acct in accounts:
+        account_id = acct["account_id"]
+        role_arn   = acct.get("role_arn")
+        alias      = acct.get("alias", account_id)
+
+        try:
+            auditor  = IAMAuditor(role_arn=role_arn, account_id=account_id,
+                                   session_name=base_session_name)
+            findings = auditor.run_all_checks()
+            all_findings.extend(findings)
+
+            account_summaries.append({
+                "account_id":    account_id,
+                "account_alias": alias,
+                "critical": sum(1 for f in findings if f["severity"] == "CRITICAL"),
+                "high":     sum(1 for f in findings if f["severity"] == "HIGH"),
+                "medium":   sum(1 for f in findings if f["severity"] == "MEDIUM"),
+                "low":      sum(1 for f in findings if f["severity"] == "LOW"),
+                "error":    None,
+            })
+            print(f"[{account_id}] scan complete — {len(findings)} findings")
+
+        except Exception as e:
+            # Don't let one bad account (wrong role ARN, missing trust policy,
+            # insufficient permissions) kill the whole multi-account run.
+            account_summaries.append({
+                "account_id": account_id, "account_alias": alias,
+                "critical": 0, "high": 0, "medium": 0, "low": 0,
+                "error": str(e),
+            })
+            print(f"[{account_id}] scan FAILED — {e}")
+
+    # Merge CIS summaries: a control is FAIL if it failed in ANY account.
+    merged_cis = {}
+    for check_id, (control, title, level) in CIS_MAPPING.items():
+        if control not in merged_cis:
+            merged_cis[control] = {"control": control, "title": title, "level": level, "status": "PASS"}
+    failed_controls = {f["cis_benchmark"]["control"] for f in all_findings if "cis_benchmark" in f}
+    for control in failed_controls:
+        if control in merged_cis:
+            merged_cis[control]["status"] = "FAIL"
+    cis_summary = sorted(merged_cis.values(), key=lambda x: x["control"])
+
+    report = {
+        "audit_id":       str(uuid.uuid4()),
+        "timestamp":      datetime.datetime.utcnow().replace(tzinfo=datetime.timezone.utc).isoformat(),
+        "total_findings": len(all_findings),
+        "critical":       sum(1 for f in all_findings if f["severity"] == "CRITICAL"),
+        "high":           sum(1 for f in all_findings if f["severity"] == "HIGH"),
+        "medium":         sum(1 for f in all_findings if f["severity"] == "MEDIUM"),
+        "low":            sum(1 for f in all_findings if f["severity"] == "LOW"),
+        "findings":       all_findings,
+        "cis_benchmark_summary": cis_summary,
+        "accounts":       account_summaries,
+    }
+    return report

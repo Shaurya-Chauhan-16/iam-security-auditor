@@ -1,176 +1,351 @@
-# IAM Security Auditor Tool
+# 🔐 IAM Security Auditor & Compliance Reporter
 
-A Python/Boto3 tool that performs deep security audits of AWS IAM configurations, maps findings to the CIS AWS Foundations Benchmark, detects privilege escalation paths, and correlates events with CloudTrail — all triggered automatically via Lambda + CloudWatch.
+<p align="center">
+  <img src="assets/architecture.png" alt="Architecture" width="100%">
+</p>
 
----
-
-## What it checks
-
-| # | Module | What it finds |
-|---|--------|---------------|
-| 1 | Root account security | Active root access keys, root MFA disabled |
-| 2 | MFA enforcement | Console users with no MFA device |
-| 3 | Stale access keys | Keys unused or never used for 90+ days |
-| 4 | Admin / wildcard policies | Policies with Action: * |
-| 5 | Inline policies | Users with inline policies (hard to audit) |
-| 6 | Password policy | Weak length, no reuse prevention, no expiry |
-| 7 | **Access key usage analysis** | Keys used from unexpected regions |
-| 8 | **CloudTrail correlation** | Root logins, inactive console users, risky events (DeleteTrail, CreateUser, etc.) |
-| 9 | **Policy document analysis** | Resource: * on sensitive actions, NotAction misuse, missing Condition blocks |
-| 10 | **Privilege escalation detection** | 20+ known escalation combos (PassRole, AttachPolicy, CreateAccessKey...) |
-| 11 | **IAM role audit** | Wildcard trust policies, cross-account roles without ExternalId, unused roles, roles with AdministratorAccess |
-| 12 | **CIS Benchmark mapping** | Every finding maps to its CIS AWS Foundations Benchmark control ID |
+<p align="center">
+An automated AWS IAM Security Auditing and Compliance Reporting solution built using <b>Python</b>, <b>Boto3</b>, and <b>AWS Services</b> to identify security risks, generate compliance reports, calculate risk scores, and support automated or human-approved remediation.
+</p>
 
 ---
 
-## Architecture
+## 📖 Overview
 
-```
-Local CLI (local_runner.py)
-        │
-        ▼ boto3 API calls
-AWS IAM API ──────────────────────────────────────┐
-                                                   ▼
-                                        Lambda (audit engine)
-                                       /         |          \
-                                      ▼          ▼           ▼
-                                   S3 bucket  DynamoDB    SNS topic
-                                   (reports)  (history)  (email alert)
-                                              
-CloudWatch Events ──► Lambda  (daily scheduled trigger)
-CloudTrail ──────────► Lambda  (event lookup for correlation)
+Misconfigured IAM identities are one of the most common causes of AWS security incidents. Organizations often struggle to continuously monitor IAM users, roles, access keys, MFA status, and permissions across multiple AWS accounts.
+
+The **IAM Security Auditor & Compliance Reporter** automates this process by scanning AWS IAM resources, detecting security misconfigurations, assigning risk scores, generating compliance reports, and optionally initiating remediation workflows.
+
+The project is designed around AWS event-driven architecture using CloudTrail, EventBridge, Step Functions, Lambda, DynamoDB, SNS, S3, and API Gateway.
+
+---
+
+# ✨ Features
+
+- 🔍 Automated IAM Security Auditing
+- 📊 Risk Score Calculation
+- 📑 CIS AWS Benchmark Compliance Checks
+- 🔐 Detect Over-Permissive IAM Policies
+- 👤 Identify Inactive IAM Users
+- 🔑 Detect Old Access Keys
+- 🚫 Detect Users without MFA
+- 🛡 Detect Root Account Security Issues
+- 📂 Generate JSON & HTML Reports
+- ☁ CloudTrail Event Monitoring
+- ⚡ Event-Driven Architecture
+- 📧 Email Alerts using SNS
+- 👨‍💼 Human Approval Workflow
+- 📈 CloudWatch Monitoring
+- 💾 Store Findings in DynamoDB
+- 📦 Archive Reports in Amazon S3
+
+---
+
+# 🏗 Architecture
+
+<p align="center">
+<img src="assets/architecture.png" width="100%">
+</p>
+
+---
+
+# ⚙ Architecture Workflow
+
+### Step 1 — Detection
+
+Security events are detected through
+
+- AWS CloudTrail
+- AWS Config
+- AWS Security Hub
+
+CloudTrail continuously records IAM API activities while AWS Config evaluates compliance against predefined security rules.
+
+---
+
+### Step 2 — Event Orchestration
+
+Detected events are forwarded to **Amazon EventBridge**, which triggers an AWS Step Functions workflow.
+
+The Step Function coordinates the entire auditing pipeline.
+
+---
+
+### Step 3 — Security Analysis
+
+The **Analyzer Lambda**
+
+- Reads IAM configurations
+- Retrieves IAM metadata
+- Evaluates security posture
+- Detects security findings
+
+Example findings include:
+
+- No MFA enabled
+- Access key older than threshold
+- Administrator permissions
+- Wildcard policies
+- Console password never used
+
+---
+
+### Step 4 — Risk Scoring
+
+A dedicated Lambda calculates a security risk score.
+
+Example:
+
+| Finding | Score |
+|----------|------:|
+| MFA Disabled | +30 |
+| AdminAccess | +40 |
+| Old Access Key | +20 |
+| Unused User | +10 |
+
+Overall security score determines severity.
+
+---
+
+### Step 5 — Storage
+
+Results are stored in
+
+- Amazon DynamoDB (Findings)
+- Amazon S3 (Reports)
+
+DynamoDB prevents duplicate findings while S3 stores historical audit reports.
+
+---
+
+### Step 6 — Alerting
+
+Critical findings trigger
+
+Amazon SNS
+
+which sends email notifications to administrators.
+
+---
+
+### Step 7 — Human Approval
+
+High-risk remediations require administrator approval through API Gateway before execution.
+
+This prevents accidental changes to production environments.
+
+---
+
+# 🛠 AWS Services Used
+
+| Service | Purpose |
+|----------|----------|
+| IAM | Security Assessment |
+| CloudTrail | Event Detection |
+| AWS Config | Compliance Monitoring |
+| EventBridge | Event Routing |
+| Step Functions | Workflow Orchestration |
+| Lambda | Processing Engine |
+| DynamoDB | Findings Storage |
+| Amazon S3 | Report Storage |
+| SNS | Email Alerts |
+| Secrets Manager | Secret Management |
+| API Gateway | Human Approval APIs |
+| CloudWatch | Monitoring & Logging |
+
+---
+
+# 📂 Project Structure
+
+```text
+IAM-Security-Auditor
+│
+├── auditor/
+├── checks/
+├── reports/
+├── templates/
+├── assets/
+│     └── architecture.png
+├── local_runner.py
+├── requirements.txt
+├── README.md
+└── LICENSE
 ```
 
 ---
 
-## Tech stack
+# 🔍 Security Checks
 
-```
-Language:      Python 3.12
-Libraries:     boto3
-AWS Services:  IAM, Lambda, S3, DynamoDB, SNS, CloudTrail, CloudWatch Events
-```
+The project currently validates
+
+- IAM Users without MFA
+- Root Account MFA Status
+- Root Access Key Check
+- Password Policy Validation
+- Old Access Keys
+- Unused IAM Users
+- Console Password Status
+- AdministratorAccess Detection
+- Wildcard IAM Policies
+- IAM Inline Policies
+- IAM Managed Policies
+- IAM Role Trust Relationships
+- IAM User Activity
+- Credential Report Analysis
 
 ---
 
-## Setup
+# 📊 Compliance Mapping
 
-### 1. AWS prerequisites
+The findings are mapped against security best practices including:
 
-Create these before deploying:
+- CIS AWS Foundations Benchmark
+- AWS Security Best Practices
+- IAM Least Privilege Principle
 
-| Resource | Name |
-|----------|------|
-| S3 bucket | `iam-audit-reports-<yourname>` |
-| DynamoDB table | `IAMAuditHistory` (PK: `audit_id` String, SK: `timestamp` String) |
-| SNS topic | `IAMAuditAlerts` (subscribe your email) |
-| IAM role for Lambda | `LambdaIAMAuditorRole` |
+Example:
 
-Policies to attach to `LambdaIAMAuditorRole`:
-- `IAMReadOnlyAccess`
-- `AmazonS3FullAccess`
-- `AmazonDynamoDBFullAccess`
-- `AmazonSNSFullAccess`
-- `AWSCloudTrailReadOnlyAccess`
-- `CloudWatchLogsFullAccess`
+| Check | CIS Control |
+|--------|-------------|
+| Root MFA | 1.5 |
+| No Root Keys | 1.4 |
+| Password Policy | 1.8 |
+| IAM Key Rotation | 1.14 |
+| MFA Enabled | 1.2 |
 
-### 2. Deploy to Lambda
+---
+
+# 📈 Risk Levels
+
+| Score | Severity |
+|-------:|----------|
+| 0-20 | Low |
+| 21-50 | Medium |
+| 51-80 | High |
+| 81-100 | Critical |
+
+---
+
+# 📄 Generated Reports
+
+The project generates:
+
+- JSON Reports
+- HTML Reports
+- Compliance Summary
+- Risk Score Summary
+- Finding History
+
+Reports are automatically uploaded to Amazon S3.
+
+---
+
+# 🚀 Installation
+
+Clone the repository
 
 ```bash
-zip deployment.zip lambda_function.py
+git clone https://github.com/yourusername/iam-security-auditor.git
 ```
 
-Lambda console → Create function → Python 3.12 → use `LambdaIAMAuditorRole`  
-Upload `deployment.zip` → Set timeout to 3 minutes.
-
-### 3. Set environment variables in Lambda
-
-| Variable | Value |
-|----------|-------|
-| `S3_BUCKET` | `iam-audit-reports-<yourname>` |
-| `DYNAMO_TABLE` | `IAMAuditHistory` |
-| `SNS_TOPIC_ARN` | ARN from SNS console |
-| `CLOUDTRAIL_DAYS` | `7` (optional, default 7) |
-
-### 4. Add CloudWatch scheduled trigger
-
-Lambda → Add trigger → EventBridge → rate(1 day)
-
----
-
-## Local usage
+Move into the project
 
 ```bash
-pip install boto3
-aws configure  # or set AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY
+cd iam-security-auditor
+```
 
-# Run full audit, print to terminal
+Install dependencies
+
+```bash
+pip install -r requirements.txt
+```
+
+Configure AWS Credentials
+
+```bash
+aws configure
+```
+
+Run
+
+```bash
 python local_runner.py
-
-# Save report to JSON
-python local_runner.py --output report.json
-
-# Show only critical findings
-python local_runner.py --severity CRITICAL
-
-# Show CIS benchmark compliance summary
-python local_runner.py --cis
-
-# Run audit + upload to S3 + send SNS alert
-python local_runner.py --s3 --sns
 ```
 
 ---
 
-## Example output
+# 📬 Notifications
 
-```
-════════════════════════════════════════════════════════════
-   IAM Security Auditor — Full Scan
-════════════════════════════════════════════════════════════
+Critical findings automatically generate
 
-[ 1/12] Root account security
-[ 2/12] MFA on users
-...
+- Email Alerts
+- Security Reports
+- Risk Notifications
 
-Scan complete
-  Total findings : 14
-  Critical       : 3
-  High           : 5
-  Medium         : 4
-  Low            : 2
-
-[CRITICAL]  [CIS 1.4 L1]  root
-  Issue : Root account has active access keys
-  Fix   : Delete root access keys immediately. Use IAM users or roles.
-
-[CRITICAL]  [CIS 1.22 L2]  user/dev-deploy
-  Issue : Privilege escalation path detected via: iam:PassRole, lambda:CreateFunction, lambda:InvokeFunction
-  Fix   : Remove the combination of permissions that enables privilege escalation.
-...
-
-CIS AWS Foundations Benchmark — IAM Controls
-────────────────────────────────────────────────────────────
-  FAIL  CIS 1.4 (L1)  Ensure no root user account access key exists
-  PASS  CIS 1.5 (L1)  Ensure MFA is enabled for the root user account
-  FAIL  CIS 1.10 (L1) Ensure MFA is enabled for all IAM users with console password
-  ...
-
-  Controls: 9 PASS  /  5 FAIL
-```
+using Amazon SNS.
 
 ---
 
-## What I learned
+# 📊 Monitoring
 
-- How to use Boto3 paginator patterns for IAM APIs
-- Privilege escalation techniques used by real attackers (based on Rhino Security Labs research)
-- CIS AWS Foundations Benchmark structure (Level 1 vs Level 2 controls)
-- How to correlate IAM activity with CloudTrail events programmatically
-- Lambda environment variable management and IAM role scoping
+Amazon CloudWatch provides
+
+- Lambda Logs
+- Execution Metrics
+- Error Tracking
+- Workflow Monitoring
 
 ---
 
-## GitHub
+# 🔮 Future Enhancements
 
-[github.com/Shaurya-Chauhan-16/iam-security-auditor](https://github.com/Shaurya-Chauhan-16/iam-security-auditor)
+- AI-powered Risk Prioritization
+- Amazon Bedrock Integration
+- ChatGPT Security Recommendations
+- Multi-Account AWS Organization Support
+- Slack Notifications
+- Microsoft Teams Integration
+- Auto Remediation Engine
+- Interactive Security Dashboard
+- Terraform Deployment
+- CloudFormation Templates
+- PDF Compliance Reports
+
+---
+
+# 💻 Tech Stack
+
+- Python
+- Boto3
+- AWS Lambda
+- AWS IAM
+- CloudTrail
+- EventBridge
+- Step Functions
+- DynamoDB
+- Amazon S3
+- SNS
+- API Gateway
+- CloudWatch
+
+---
+
+# 👨‍💻 Author
+
+**Shaurya**
+
+B.Tech Cyber Security
+
+Cloud Security | AWS | Python | DevSecOps
+
+---
+
+# 📜 License
+
+This project is licensed under the MIT License.
+
+---
+
+<p align="center">
+⭐ If you found this project useful, consider giving it a star on GitHub.
+</p>
