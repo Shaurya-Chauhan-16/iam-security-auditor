@@ -1,242 +1,111 @@
-# 🔐 IAM Security Auditor & Compliance Reporter
+# 🔐 IAM Security Auditor
 
-<p align="center">
-  <img src="assets/architecture.png" alt="Architecture" width="100%">
-</p>
-
-<p align="center">
-An automated AWS IAM Security Auditing and Compliance Reporting solution built using <b>Python</b>, <b>Boto3</b>, and <b>AWS Services</b> to identify security risks, generate compliance reports, calculate risk scores, and support automated or human-approved remediation.
-</p>
+Automated AWS IAM security auditing tool built in **Python** with **Boto3**. It scans an AWS account's IAM configuration, flags misconfigurations against the **CIS AWS Foundations Benchmark**, and produces JSON/HTML reports — runnable locally as a CLI, or deployed as a single AWS Lambda function.
 
 ---
 
 ## 📖 Overview
 
-Misconfigured IAM identities are one of the most common causes of AWS security incidents. Organizations often struggle to continuously monitor IAM users, roles, access keys, MFA status, and permissions across multiple AWS accounts.
+Misconfigured IAM identities are one of the most common causes of AWS security incidents — missing MFA, stale access keys, overly permissive policies, and weak password policies rarely get caught until it's too late.
 
-The **IAM Security Auditor & Compliance Reporter** automates this process by scanning AWS IAM resources, detecting security misconfigurations, assigning risk scores, generating compliance reports, and optionally initiating remediation workflows.
+This tool runs a full IAM audit in one pass: it inspects users, roles, policies, access keys, and account settings, correlates some checks against CloudTrail, maps every finding to a CIS control, and outputs a severity-ranked report you can read in the terminal, save as JSON/HTML, push to S3, log to DynamoDB, or alert on via SNS.
 
-The project is designed around AWS event-driven architecture using CloudTrail, EventBridge, Step Functions, Lambda, DynamoDB, SNS, S3, and API Gateway.
-
----
-
-# ✨ Features
-
-- 🔍 Automated IAM Security Auditing
-- 📊 Risk Score Calculation
-- 📑 CIS AWS Benchmark Compliance Checks
-- 🔐 Detect Over-Permissive IAM Policies
-- 👤 Identify Inactive IAM Users
-- 🔑 Detect Old Access Keys
-- 🚫 Detect Users without MFA
-- 🛡 Detect Root Account Security Issues
-- 📂 Generate JSON & HTML Reports
-- ☁ CloudTrail Event Monitoring
-- ⚡ Event-Driven Architecture
-- 📧 Email Alerts using SNS
-- 👨‍💼 Human Approval Workflow
-- 📈 CloudWatch Monitoring
-- 💾 Store Findings in DynamoDB
-- 📦 Archive Reports in Amazon S3
+It supports both a **single account** (using your local/Lambda execution credentials) and **multi-account** audits (via cross-account assume-role).
 
 ---
 
-# 🏗 Architecture
+## ✨ Features
 
-<p align="center">
-<img src="assets/architecture.png" width="100%">
-</p>
-
----
-
-# ⚙ Architecture Workflow
-
-### Step 1 — Detection
-
-Security events are detected through
-
-- AWS CloudTrail
-- AWS Config
-- AWS Security Hub
-
-CloudTrail continuously records IAM API activities while AWS Config evaluates compliance against predefined security rules.
+- 🔍 12 audit modules / 14 individual checks covering IAM users, roles, policies, keys, and password policy
+- 📑 CIS AWS Foundations Benchmark (v1.4) pass/fail mapping for every finding
+- 🚨 Severity levels: CRITICAL / HIGH / MEDIUM / LOW
+- ☁ CloudTrail correlation (root logins, console login failures, key-related events)
+- 🔑 Privilege-escalation detection (20+ known IAM permission combinations)
+- 🏢 Multi-account auditing via cross-account IAM role assumption
+- 📂 JSON and HTML report generation
+- 💻 Full-featured CLI (`local_runner.py`) with colorized terminal output
+- ☁ Optional AWS Lambda deployment (`lambda_handler`) for scheduled/automated runs
+- 💾 Optional S3 report upload, DynamoDB history logging, SNS critical alerts
 
 ---
 
-### Step 2 — Event Orchestration
+## 🔍 Security Checks
 
-Detected events are forwarded to **Amazon EventBridge**, which triggers an AWS Step Functions workflow.
+The `IAMAuditor` class runs these checks (grouped as printed by `run_all_checks`):
 
-The Step Function coordinates the entire auditing pipeline.
+**1. Root account security**
+- Root account has active access keys
+- Root account MFA not enabled
 
----
+**2. MFA enforcement**
+- Console-enabled IAM users without an MFA device
 
-### Step 3 — Security Analysis
+**3. Stale access keys**
+- Active keys unused for 90+ days
+- Keys created 90+ days ago and never used
 
-The **Analyzer Lambda**
+**4. Admin / wildcard policies**
+- Customer-managed policies granting `Action: "*"`
 
-- Reads IAM configurations
-- Retrieves IAM metadata
-- Evaluates security posture
-- Detects security findings
+**5. Inline policies**
+- IAM users with inline (non-managed) policies attached
 
-Example findings include:
+**6. Password policy**
+- Minimum length below CIS-recommended 14 characters
+- Password reuse prevention below 24
+- Max password age missing or over 90 days
 
-- No MFA enabled
-- Access key older than threshold
-- Administrator permissions
-- Wildcard policies
-- Console password never used
+**7. Access key usage analysis**
+- Keys last used from an unexpected AWS region (possible credential misuse)
 
----
+**8. CloudTrail correlation**
+- Root account console logins
+- Repeated console login failures
+- IAM key-related CloudTrail events
 
-### Step 4 — Risk Scoring
+**9. Policy document analysis**
+- `Resource: *` combined with sensitive actions
+- Use of `NotAction` in policy statements
+- Policy statements missing a `Condition` block
 
-A dedicated Lambda calculates a security risk score.
+**10. Privilege escalation detection**
+- Flags identities whose effective permissions match any of 20+ known IAM privilege-escalation action combinations (e.g. `iam:PassRole` + `lambda:CreateFunction`, `iam:CreateAccessKey`, `sts:AssumeRole`, etc.)
 
-Example:
+**11. IAM role audit**
+- Overly permissive role trust policies
+- Unused roles
+- Roles with administrator access
 
-| Finding | Score |
-|----------|------:|
-| MFA Disabled | +30 |
-| AdminAccess | +40 |
-| Old Access Key | +20 |
-| Unused User | +10 |
-
-Overall security score determines severity.
-
----
-
-### Step 5 — Storage
-
-Results are stored in
-
-- Amazon DynamoDB (Findings)
-- Amazon S3 (Reports)
-
-DynamoDB prevents duplicate findings while S3 stores historical audit reports.
+**12. CIS Benchmark summary**
+- Every finding above is mapped to a CIS AWS Foundations Benchmark v1.4 control (e.g. 1.4, 1.5, 1.8–1.16, 1.20–1.22, 3.6); a control is reported as PASS if no finding references it, FAIL otherwise.
 
 ---
 
-### Step 6 — Alerting
+# 📈 Severity Levels
 
-Critical findings trigger
+| Severity | Meaning |
+|----------|---------|
+| CRITICAL | Root account exposure, `Action: "*"` policies |
+| HIGH | Missing MFA, stale keys, no password policy |
+| MEDIUM | Inline policies, region anomalies, weak policy config |
+| LOW | Minor password policy gaps (e.g. max age) |
 
-Amazon SNS
-
-which sends email notifications to administrators.
-
----
-
-### Step 7 — Human Approval
-
-High-risk remediations require administrator approval through API Gateway before execution.
-
-This prevents accidental changes to production environments.
-
----
-
-# 🛠 AWS Services Used
-
-| Service | Purpose |
-|----------|----------|
-| IAM | Security Assessment |
-| CloudTrail | Event Detection |
-| AWS Config | Compliance Monitoring |
-| EventBridge | Event Routing |
-| Step Functions | Workflow Orchestration |
-| Lambda | Processing Engine |
-| DynamoDB | Findings Storage |
-| Amazon S3 | Report Storage |
-| SNS | Email Alerts |
-| Secrets Manager | Secret Management |
-| API Gateway | Human Approval APIs |
-| CloudWatch | Monitoring & Logging |
+Severity is assigned per-check (not an additive numeric score) and rolled up into `critical` / `high` / `medium` / `low` counts in the final report.
 
 ---
 
 # 📂 Project Structure
 
 ```text
-IAM-Security-Auditor
+iam-security-auditor
 │
-├── auditor/
-├── checks/
-├── reports/
-├── templates/
-├── assets/
-│     └── architecture.png
-├── local_runner.py
+├── lambda_function.py    # IAMAuditor class, all checks, report builders, Lambda entry point
+├── local_runner.py       # CLI wrapper for running audits from a terminal
 ├── requirements.txt
-├── README.md
-└── LICENSE
+└── README.md
 ```
 
----
-
-# 🔍 Security Checks
-
-The project currently validates
-
-- IAM Users without MFA
-- Root Account MFA Status
-- Root Access Key Check
-- Password Policy Validation
-- Old Access Keys
-- Unused IAM Users
-- Console Password Status
-- AdministratorAccess Detection
-- Wildcard IAM Policies
-- IAM Inline Policies
-- IAM Managed Policies
-- IAM Role Trust Relationships
-- IAM User Activity
-- Credential Report Analysis
-
----
-
-# 📊 Compliance Mapping
-
-The findings are mapped against security best practices including:
-
-- CIS AWS Foundations Benchmark
-- AWS Security Best Practices
-- IAM Least Privilege Principle
-
-Example:
-
-| Check | CIS Control |
-|--------|-------------|
-| Root MFA | 1.5 |
-| No Root Keys | 1.4 |
-| Password Policy | 1.8 |
-| IAM Key Rotation | 1.14 |
-| MFA Enabled | 1.2 |
-
----
-
-# 📈 Risk Levels
-
-| Score | Severity |
-|-------:|----------|
-| 0-20 | Low |
-| 21-50 | Medium |
-| 51-80 | High |
-| 81-100 | Critical |
-
----
-
-# 📄 Generated Reports
-
-The project generates:
-
-- JSON Reports
-- HTML Reports
-- Compliance Summary
-- Risk Score Summary
-- Finding History
-
-Reports are automatically uploaded to Amazon S3.
+There's no separate `auditor/`, `checks/`, or `templates/` package — all audit logic, CIS mapping, JSON/HTML report generation, and the S3/DynamoDB/SNS helper functions live in `lambda_function.py`, imported by `local_runner.py` for local use.
 
 ---
 
@@ -246,11 +115,6 @@ Clone the repository
 
 ```bash
 git clone https://github.com/yourusername/iam-security-auditor.git
-```
-
-Move into the project
-
-```bash
 cd iam-security-auditor
 ```
 
@@ -260,83 +124,107 @@ Install dependencies
 pip install -r requirements.txt
 ```
 
-Configure AWS Credentials
+Configure AWS credentials (needs IAM read access, plus CloudTrail read access for the CloudTrail-correlation checks)
 
 ```bash
 aws configure
 ```
 
-Run
+---
+
+# ▶ Usage
+
+Run a full audit and print results to the terminal:
 
 ```bash
 python local_runner.py
 ```
 
+Other flags:
+
+```bash
+python local_runner.py --output report.json    # save JSON report to disk
+python local_runner.py --html report.html       # save HTML report to disk
+python local_runner.py --severity CRITICAL      # show only findings of a given severity
+python local_runner.py --cis                    # print CIS benchmark pass/fail summary
+python local_runner.py --s3                     # upload JSON report to S3 (needs S3_BUCKET env var)
+python local_runner.py --s3-html                # upload HTML report to S3
+python local_runner.py --dynamo                 # save audit record to DynamoDB
+python local_runner.py --sns                    # send an SNS alert if any CRITICAL findings exist
+```
+
+### Multi-account audits
+
+```bash
+python local_runner.py --accounts accounts.json --output report.json --html report.html
+```
+
+`accounts.json` format:
+
+```json
+[
+  {"account_id": "111122223333", "role_arn": "arn:aws:iam::111122223333:role/IAMAuditorCrossAccountRole", "alias": "prod"},
+  {"account_id": "444455556666", "role_arn": "arn:aws:iam::444455556666:role/IAMAuditorCrossAccountRole", "alias": "staging"},
+  {"account_id": "999900001111", "role_arn": null, "alias": "management"}
+]
+```
+
+`role_arn: null` runs the audit against the account you're already authenticated into (no assume-role call is made for that entry). One account failing (bad role, missing permissions) doesn't abort the run — it's recorded with an `error` field and the rest continue.
+
 ---
 
-# 📬 Notifications
+# ☁ Optional Lambda Deployment
 
-Critical findings automatically generate
+`lambda_function.py` exposes a `lambda_handler(event, context)` entry point that runs the full audit, uploads the JSON report to S3, writes an audit record to DynamoDB, and sends an SNS alert if any CRITICAL findings are found — useful for wiring up to a scheduled EventBridge rule for periodic automated audits.
 
-- Email Alerts
-- Security Reports
-- Risk Notifications
+Configure via environment variables:
 
-using Amazon SNS.
-
----
-
-# 📊 Monitoring
-
-Amazon CloudWatch provides
-
-- Lambda Logs
-- Execution Metrics
-- Error Tracking
-- Workflow Monitoring
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `S3_BUCKET` | Bucket for JSON/HTML report uploads | `iam-audit-reports` |
+| `DYNAMO_TABLE` | DynamoDB table for audit history | `IAMAuditHistory` |
+| `SNS_TOPIC_ARN` | SNS topic for critical-finding alerts | *(none — alerts skipped if unset)* |
+| `CLOUDTRAIL_DAYS` | Lookback window for CloudTrail correlation checks | `7` |
 
 ---
 
-# 🔮 Future Enhancements
+# 🛠 AWS Services Used
 
-- AI-powered Risk Prioritization
-- Amazon Bedrock Integration
-- ChatGPT Security Recommendations
-- Multi-Account AWS Organization Support
-- Slack Notifications
-- Microsoft Teams Integration
-- Auto Remediation Engine
-- Interactive Security Dashboard
-- Terraform Deployment
-- CloudFormation Templates
-- PDF Compliance Reports
+| Service | Purpose |
+|----------|----------|
+| IAM | Core resource being audited |
+| CloudTrail | Correlating root logins, login failures, and key events |
+| Lambda | Optional scheduled/automated execution |
+| S3 | Optional report storage (JSON/HTML) |
+| DynamoDB | Optional audit history storage |
+| SNS | Optional critical-finding email alerts |
+| STS | Cross-account role assumption for multi-account audits |
 
 ---
 
 # 💻 Tech Stack
 
-- Python
-- Boto3
-- AWS Lambda
-- AWS IAM
-- CloudTrail
-- EventBridge
-- Step Functions
-- DynamoDB
-- Amazon S3
-- SNS
-- API Gateway
-- CloudWatch
+- Python 3.13
+- Boto3 / Botocore
+- AWS Lambda (optional deployment target)
+
+---
+
+# 🔮 Possible Future Enhancements
+
+- EventBridge scheduled triggers + Step Functions orchestration
+- AWS Config / Security Hub as additional detection sources
+- API Gateway + human-approval workflow for auto-remediation
+- CloudWatch dashboards for audit history trends
+- PDF compliance reports
+- Slack / Microsoft Teams notifications
+- Terraform / CloudFormation deployment templates
 
 ---
 
 # 👨‍💻 Author
 
-**Shaurya**
-
-B.Tech Cyber Security
-
-Cloud Security | AWS | Python | DevSecOps
+**Shaurya Chauhan**
 
 ---
 
